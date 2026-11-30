@@ -109,6 +109,10 @@ if($null -ne $remoteNote -and $remoteNote.'cache-fmt-version' -ne 7){
     $remoteNote=Get-Content (Join-Path $migration 'notes.json') -Raw -Encoding UTF8|ConvertFrom-Json
 }
 $merged=Merge-Notes $config $remoteNote
+$currentVersion=[Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $root 'StickyNotes.exe')).ProductVersion
+if([string]::IsNullOrWhiteSpace($currentVersion)){throw 'Cannot determine application version'}
+$merged|Add-Member -NotePropertyName appVersion -NotePropertyValue $currentVersion -Force
+$merged|Add-Member -NotePropertyName cache-fmt-version -NotePropertyValue 7 -Force
 $candidate=Join-Path $root '.sync-candidate'
 [IO.Directory]::CreateDirectory($candidate) | Out-Null
 $candidateFile=Join-Path $candidate 'notes.json'

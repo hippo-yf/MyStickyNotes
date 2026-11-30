@@ -20,6 +20,7 @@ function Change($note,$author,$text,$deleted=$false){
 $template=Read-Note "$project/.build/notes-native-test/notes.json"
 $template.sshKeyPath='key';$template.knownHostsPath='hosts';$template.giteeRepository='test/note-records'
 $template.removedNotes=[pscustomobject]@{}
+$template.appVersion='0.0.0'
 $template.notes=[pscustomobject]@{one=(Record 'First' 'A' 1024);two=(Record 'Second' 'B' 2048)}
 $local=Clone $template;$remote=Clone $template
 Change $local.notes.one 'B' 'First edited by B';Change $remote.notes.two 'A' 'Second edited by A'
@@ -63,6 +64,7 @@ try {
     $env:GIT_CONFIG_COUNT='1';$env:GIT_CONFIG_KEY_0="url.$($bare.Replace('\','/')).insteadOf";$env:GIT_CONFIG_VALUE_0='git@gitee.com:test/note-records.git'
     $a=Device 'a' $template;Assert ((Sync $a) -eq 10) 'first sync migrates and merges'
     $state=Read-Note "$a/notes.json";Assert (@($state.notes.PSObject.Properties).Count -eq 3) 'legacy remote retained'
+    Assert ($state.appVersion -ceq [Diagnostics.FileVersionInfo]::GetVersionInfo("$a/StickyNotes.exe").ProductVersion) 'sync overwrites stale writer version'
     $b=Device 'b' $state
     $stateA=Clone $state;$stateB=Clone $state
     Change $stateA.notes.one 'B' 'Cross-device changed';Change $stateB.notes.two 'A' 'Independent change'

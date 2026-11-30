@@ -36,6 +36,15 @@ int wmain(int argc,wchar_t** argv)try{
     updateNoteRecords();require(noteRecords[tail].clock!=oldClock,"format-only edit updates note");
     for(auto& [id,note]:noteRecords)if(id!=tail)require(note.clock==initial[id].clock,"font change only updates selected note");
     for(auto& color:colors)color=RGB(0,0,0);deriveScrollColors();dirty=true;require(save(),"save format 6");initial=noteRecords;before=controlText(edit);require(load(),"load format 6");require(controlText(edit)==before && noteRecords.size()==initial.size(),"metadata/text round trip");
+    // Saving an untouched older file must still refresh the writer version.
+    ifstream stored(file);string bytes((istreambuf_iterator<char>(stored)),{});stored.close();
+    auto stale=JsonObject::Parse(winrt::to_hstring(bytes));stale.SetNamedValue(L"appVersion",JsonValue::CreateStringValue(L"0.0.0"));
+    {ofstream output(file);output<<winrt::to_string(stale.Stringify());}
+    require(load() && !dirty && versionNeedsSave,"older writer version requires metadata save");initial=noteRecords;
+    require(save() && !versionNeedsSave,"version-only save succeeds");
+    ifstream updated(file);bytes.assign(istreambuf_iterator<char>(updated),{});updated.close();
+    require(JsonObject::Parse(winrt::to_hstring(bytes)).GetNamedString(L"appVersion")==winrt::to_hstring(NOTE_VERSION),"appVersion overwritten");
+    for(auto& [id,note]:noteRecords)require(note.clock==initial[id].clock && note.modifiedAt==initial[id].modifiedAt,"version save does not change note modification metadata");
     // A plain paragraph that happens to contain '1.' is not an actual numbered list.
     SetWindowText(edit,L"1. plain\r2. plain");SendMessage(edit,EM_SETSEL,0,-1);PARAFORMAT2 plain{sizeof(plain)};plain.dwMask=PFM_NUMBERING;SendMessage(edit,EM_SETPARAFORMAT,0,(LPARAM)&plain);
     require(splitNotes(edit).size()==2,"literal numbering is plain paragraphs");

@@ -1,5 +1,9 @@
 function Format-NoteDocument($document) {
-    $fields=@(foreach($property in $document.PSObject.Properties){
+    # Pin the two version fields at the beginning, regardless of input order.
+    $properties=@($document.PSObject.Properties['appVersion'], $document.PSObject.Properties['cache-fmt-version'])
+    $properties+=@($document.PSObject.Properties|Where-Object {$_.Name -cnotin @('appVersion','cache-fmt-version')})
+    $fields=@(foreach($property in $properties){
+        if($null -eq $property){throw 'Missing version field'}
         $key=ConvertTo-Json -InputObject $property.Name -Compress
         if($property.Name -cin @('notes','removedNotes')){
             $entries=@(foreach($entry in $property.Value.PSObject.Properties){

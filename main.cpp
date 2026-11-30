@@ -83,6 +83,7 @@ constexpr UINT defaultSyncDelayMinutes=10;
 UINT syncDelayMinutes=defaultSyncDelayMinutes;
 wstring sshKeyPath=L"ssh/id_ed25519",knownHostsPath=L"",giteeRepository=L"hippo-yf/my-sticky-notes-cache";
 bool migrateLegacy=false;
+bool versionNeedsSave=false;
 wstring editorText(){
     wstring text(GetWindowTextLength(edit)+1,L'\0');
     text.resize(GetWindowText(edit,text.data(),(int)text.size()));
@@ -140,7 +141,7 @@ string hexDecode(wstring_view hex){
 }
 #include "note_records.h"
 bool save()try{
-    if(!dirty)return true;
+    if(!dirty && !versionNeedsSave)return true;
     NoteSaveTransaction transaction;
     if(migrateLegacy && fs::exists(file)){
         auto backup=file;backup+=L".pre-notes-v7.bak";
@@ -187,7 +188,7 @@ bool save()try{
 }
 )";out.close();
     if(!out||!MoveFileEx(tmp.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))return false;
-    transaction.committed=true;loadedView=r;dirty=false;migrateLegacy=false;return true;
+    transaction.committed=true;loadedView=r;dirty=false;migrateLegacy=false;versionNeedsSave=false;return true;
 }catch(...){return false;}
 bool load()try{
     if(!fs::exists(file))return true;
@@ -239,6 +240,7 @@ bool load()try{
         languageFaces[0]=json.GetNamedString(L"englishFont",L"");
         languageFaces[1]=json.GetNamedString(L"chineseFont",L"");
         background=bg;trackColor=track;thumbColor=thumb;barBrightness=(int)brightness;
+        versionNeedsSave=json.GetNamedString(L"appVersion",L"")!=winrt::to_hstring(NOTE_VERSION);
         copy_n(swatches,16,colors);portableColors=true;saveDelaySeconds=(UINT)delay;syncDelayMinutes=(UINT)minutes;migrateLegacy=!json.HasKey(L"sshKeyPath") || !json.HasKey(L"knownHostsPath") || !json.HasKey(L"giteeRepository") || !json.HasKey(L"cache-fmt-version") || version<7 || !json.HasKey(L"saveDelaySeconds") || !json.HasKey(L"syncDelayMinutes");return true;
     }
     if(version!=1)return false;
