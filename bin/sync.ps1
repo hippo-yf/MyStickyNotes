@@ -36,7 +36,9 @@ function sshPath($path){
 }
 $env:NOTE_SYNC_KEY=sshPath (setting 'sshKeyPath' 'ssh/id_ed25519')
 $hostsPath=$config.knownHostsPath
-if($null -eq $hostsPath -or ($hostsPath -is [string] -and $hostsPath.Length -eq 0)){
+if($null -eq $config -or $null -eq $config.PSObject.Properties['knownHostsPath']){
+    $hostsPath='ssh/gitee_known_hosts'
+}elseif($hostsPath -is [string] -and $hostsPath.Length -eq 0){
     $hostsPath=Join-Path $HOME '.ssh/known_hosts'
 }elseif($hostsPath -isnot [string] -or [string]::IsNullOrWhiteSpace($hostsPath)){
     throw 'Invalid setting: knownHostsPath'

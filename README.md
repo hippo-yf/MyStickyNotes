@@ -44,7 +44,7 @@ MyStickyNotes 是一个原生 C++ Windows 桌面便笺。支持中英文字体�
 | --- | --- | --- |
 | `giteeRepository` | `hippo-yf/my-sticky-notes-cache` | 目标 Gitee 仓库，填写 `所有者/仓库名`。 |
 | `sshKeyPath` | `ssh/id_ed25519` | 本机 SSH 私钥的路径。 |
-| `knownHostsPath` | `""` | 省略或填空字符串时读取当前用户的 `~/.ssh/known_hosts`，通常位于 `C:/Users/你的用户名/.ssh/known_hosts`。 |
+| `knownHostsPath` | `ssh/gitee_known_hosts` | 显式填空字符串时读取当前用户的 `~/.ssh/known_hosts`，通常位于 `C:/Users/你的用户名/.ssh/known_hosts`。 |
 | `saveDelaySeconds` | `5` | 本地自动保存的延迟，单位为秒。 |
 | `syncDelayMinutes` | `10` | 最后一次编辑到 Gitee 自动同步的分钟数，每次编辑重新计时。 |
 
