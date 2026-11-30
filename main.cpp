@@ -850,7 +850,12 @@ int WINAPI wWinMain(HINSTANCE h,HINSTANCE,PWSTR command,int show){winrt::init_ap
         if(wcscmp(command,L"--upgrade-note")==0 && migrateLegacy){deviceId=L"migration";deviceName=L"Migration";dirty=true;return save()?0:1;}
         return 0;
     }
-    HANDLE mutex=CreateMutex(nullptr,FALSE,L"Local\\MyStickyNotesDesktop");if(GetLastError()==ERROR_ALREADY_EXISTS)return 0;wchar_t path[32768];GetModuleFileName(nullptr,path,32768);base=fs::path(path).parent_path();file=base/L"notes.json";try{initializeDevice();}catch(...){MessageBox(nullptr,L"Unable to create or read device identity.",L"Sticky Notes",MB_ICONERROR);return 1;}LoadLibrary(L"Msftedit.dll");WNDCLASS c{};c.hIcon=LoadIcon(h,MAKEINTRESOURCE(1));c.hInstance=h;c.lpfnWndProc=proc;c.lpszClassName=L"MyStickyNotes";c.hCursor=LoadCursor(nullptr,IDC_ARROW);c.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);RegisterClass(&c);auto w=CreateWindow(c.lpszClassName,L"Sticky Notes",WS_POPUP|WS_SYSMENU,80,80,MulDiv(530,GetDpiForSystem(),96),MulDiv(410,GetDpiForSystem(),96),0,0,h,0);if(!w)return 1;restoreWindow(w);if(fs::exists(base/L".sync-pending")){pendingSync=true;armAutoSync(w);}if(migrateLegacy){noteChanged(w);}ShowWindow(w,show);MSG msg;while(GetMessage(&msg,0,0,0)>0){TranslateMessage(&msg);DispatchMessage(&msg);}for(auto icon:themedIcons)if(icon)DestroyIcon(icon);if(iconGraphics)Gdiplus::GdiplusShutdown(iconGraphics);CloseHandle(mutex);return 0;}
+    HANDLE mutex=CreateMutex(nullptr,FALSE,L"Local\\MyStickyNotesDesktop");if(GetLastError()==ERROR_ALREADY_EXISTS)return 0;wchar_t path[32768];GetModuleFileName(nullptr,path,32768);base=fs::path(path).parent_path();file=base/L"notes.json";try{initializeDevice();}catch(...){MessageBox(nullptr,L"Unable to create or read device identity.",L"Sticky Notes",MB_ICONERROR);return 1;}LoadLibrary(L"Msftedit.dll");WNDCLASS c{};c.hIcon=LoadIcon(h,MAKEINTRESOURCE(1));c.hInstance=h;c.lpfnWndProc=proc;c.lpszClassName=L"MyStickyNotes";c.hCursor=LoadCursor(nullptr,IDC_ARROW);c.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);RegisterClass(&c);auto w=CreateWindow(c.lpszClassName,L"Sticky Notes",WS_POPUP|WS_SYSMENU,80,80,MulDiv(530,GetDpiForSystem(),96),MulDiv(410,GetDpiForSystem(),96),0,0,h,0);if(!w)return 1;restoreWindow(w);
+    if(!fs::exists(file)){
+        dirty=true;
+        if(!save()){MessageBox(w,L"无法创建 notes.json，请检查程序目录的写入权限。",L"初始化失败",MB_ICONERROR);DestroyWindow(w);return 1;}
+    }
+    if(fs::exists(base/L".sync-pending")){pendingSync=true;armAutoSync(w);}if(migrateLegacy){noteChanged(w);}ShowWindow(w,show);MSG msg;while(GetMessage(&msg,0,0,0)>0){TranslateMessage(&msg);DispatchMessage(&msg);}for(auto icon:themedIcons)if(icon)DestroyIcon(icon);if(iconGraphics)Gdiplus::GdiplusShutdown(iconGraphics);CloseHandle(mutex);return 0;}
 
 
 

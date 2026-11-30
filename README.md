@@ -14,7 +14,7 @@ MyStickyNotes 是一个原生 C++ Windows 桌面便笺。支持中英文字体�
 
 ## 下载与运行
 
-克隆仓库后运行 [bin/StickyNotes.exe](bin/StickyNotes.exe)（Windows x64）。更新时先退出程序，再运行 `git pull`，即可一起取得对应的源码、EXE 和同步脚本。首次编辑后，程序会在同一目录创建 notes.json。备份此文件即可保留正文、排版与主题设置。
+克隆仓库后运行 [bin/StickyNotes.exe](bin/StickyNotes.exe)（Windows x64）。更新时先退出程序，再运行 `git pull`，即可一起取得对应的源码、EXE 和同步脚本。首次启动时，程序会立即在同一目录创建 `notes.json`。备份此文件即可保留正文、排版与主题设置。
 
 手动复制程序时，请同时复制 `bin/StickyNotes.exe`、`bin/sync.ps1` 和 `bin/note-records.ps1`，并保存在同一目录。更新后重新打开程序；各设备应使用同一新版程序和脚本。
 
@@ -35,7 +35,7 @@ MyStickyNotes 是一个原生 C++ Windows 桌面便笺。支持中英文字体�
 各设备通过 Git 共用 Gitee 仓库中的一份 `notes.json`。所有记录在同一编辑区合并显示，都可以编辑。每次编辑都会重新启动 Gitee 自动同步倒计时：最后一次编辑后等待 `syncDelayMinutes` 分钟（默认 10 分钟）再同步。本地保存独立按 `saveDelaySeconds` 执行（默认 5 秒）；拼音组合期间暂停计时。右下方同步按钮仍可立即同步。
 
 1. 在每台设备上安装 Git 和 SSH，并准备对目标 Gitee 仓库有读写权限的 SSH 密钥。
-2. 在便笺中编辑一次并正常退出，让程序生成 `bin/notes.json`。
+2. 启动便笺生成 `bin/notes.json`，然后退出程序以编辑配置。
 3. 在已有的 JSON 中调整下表字段，重新打开程序，然后点击同步按钮。
 
 首次 SSH 连接需要先核实并保存 Gitee 主机密钥。同步脚本启用严格主机校验，不会自动接受未知主机；若日志提示 `Host key verification failed`，请检查配置的 `knownHostsPath` 中是否已有可信的 Gitee 记录。
