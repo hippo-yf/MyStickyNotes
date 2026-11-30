@@ -4,6 +4,14 @@ MyStickyNotes 是一个原生 C++ Windows 桌面便笺。支持中英文字体�
 
 当前版本 **1.0.8**，数据格式版本 **7**。支持逐条 note 的来源与修改时间、跨设备编辑与合并，以及按配置延迟自动同步。
 
+## 界面预览
+
+<img src="docs/images/sticky-notes-example.png" alt="MyStickyNotes 原生窗口示例：今日计划、开发小记和发布步骤，展示中英文、无序与有序列表及富文本样式" width="560">
+
+图中使用独立的[示例便笺](docs/images/example-notes.json)，展示普通段落、无序列表、有序步骤，以及粗体、斜体、删除线和文字配色，不含个人笔记。截图由[原生窗口渲染工具](tools/render_example.cpp)使用应用自身的界面代码生成。
+
+如需体验示例，请先退出便笺并备份自己的 `bin/notes.json`，再将示例文件复制为 `bin/notes.json` 后打开程序。示例无需同步即可查看；请在配置好自己的仓库后再使用同步功能。
+
 ## 下载与运行
 
 克隆仓库后运行 [bin/StickyNotes.exe](bin/StickyNotes.exe)（Windows x64）。更新时先退出程序，再运行 `git pull`，即可一起取得对应的源码、EXE 和同步脚本。首次编辑后，程序会在同一目录创建 notes.json。备份此文件即可保留正文、排版与主题设置。
