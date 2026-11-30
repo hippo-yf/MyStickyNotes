@@ -2,6 +2,7 @@
 $root=$PSScriptRoot
 $repo=Join-Path $root '.sync-repo'
 $repoArgs=@()
+. (Join-Path $root 'note-records.ps1')
 function gitok {
     $ErrorActionPreference='Continue'
     $output=& git @repoArgs @args 2>&1
@@ -87,36 +88,55 @@ if($branch){
 } 
 $local="$root/notes.json"
 if((gitok config --get remote.origin.url) -cne $url){throw 'Sync cache origin does not match giteeRepository'}
-$old=if(Test-Path $state){([string](Get-Content $state -Raw)).Trim()}else{''}
 $downloaded=$false
-$a=hashfile $local
-$b=hashfile 'notes.json'
-if($old -and $a -and !$b){throw 'Remote notes.json is missing. Local note preserved.'}
-if($a -and $b -and $a -ne $b -and $a -ne $old -and $b -ne $old){Copy-Item notes.json "$root/notes.remote.json" -Force;throw 'Concurrent edits. Remote copy saved as notes.remote.json.'}
-if($a -and $a -ne $old -and $a -ne $b){Copy-Item $local notes.json;gitok add -- notes.json;gitok -c user.name=StickyNotes -c user.email=notes@localhost commit --quiet -m 'Update notes'}
-elseif($b -and $a -ne $b){
-    $start=New-Object Diagnostics.ProcessStartInfo
-    $start.FileName=Join-Path $root 'StickyNotes.exe'
-    $start.Arguments='--validate-note'
-    $start.WorkingDirectory=$repo
-    $start.UseShellExecute=$false
-    $start.CreateNoWindow=$true
-    $validator=[Diagnostics.Process]::Start($start)
+if($null -eq $config){throw 'Open the app and save a local note before syncing.'}
+if($config.'cache-fmt-version' -ne 7){throw 'Restart the updated app to migrate this note before syncing.'}
+$remoteNote=if(Test-Path 'notes.json'){Get-Content 'notes.json' -Raw -Encoding UTF8 | ConvertFrom-Json}else{$null}
+if($null -ne $remoteNote){Copy-Item notes.json "$root/notes.remote.json" -Force}
+if($null -ne $remoteNote -and $remoteNote.'cache-fmt-version' -ne 7){
+    $migration=Join-Path $root '.sync-migration'
+    [IO.Directory]::CreateDirectory($migration)|Out-Null
+    Copy-Item notes.json (Join-Path $migration 'notes.json') -Force
+    $upgrade=New-Object Diagnostics.ProcessStartInfo
+    $upgrade.FileName=Join-Path $root 'StickyNotes.exe'
+    $upgrade.Arguments='--upgrade-note';$upgrade.WorkingDirectory=$migration
+    $upgrade.UseShellExecute=$false;$upgrade.CreateNoWindow=$true
+    $process=[Diagnostics.Process]::Start($upgrade)
     try{
-        if(!$validator.WaitForExit(60000)){$validator.Kill();throw 'Remote validation timed out'}
-        if($validator.ExitCode -ne 0){throw 'Remote notes.json failed application validation'}
-    }finally{$validator.Dispose()} 
-    Copy-Item notes.json "$local.incoming" -Force
-    if(Test-Path $local){[IO.File]::Replace("$local.incoming",$local,"$local.bak")}
-    else{[IO.File]::Move("$local.incoming",$local)}
-    $downloaded=$true
+        if(!$process.WaitForExit(60000)){$process.Kill();throw 'Legacy migration timed out'}
+        if($process.ExitCode -ne 0){throw 'Legacy remote migration failed. Originals preserved.'}
+    }finally{$process.Dispose()}
+    $remoteNote=Get-Content (Join-Path $migration 'notes.json') -Raw -Encoding UTF8|ConvertFrom-Json
 }
-if($a -and $a -ne $old -and $a -ne $b){
-    gitok push --quiet origin "HEAD:refs/heads/$branch"
-}elseif($a -and $a -eq $b){
-    # A prior push may have failed after the local commit was created.
-    $head=gitok rev-parse HEAD
-    if(!($refs -match "^$head\s+HEAD$")){gitok push --quiet origin "HEAD:refs/heads/$branch"}
+$merged=Merge-Notes $config $remoteNote
+$candidate=Join-Path $root '.sync-candidate'
+[IO.Directory]::CreateDirectory($candidate) | Out-Null
+$candidateFile=Join-Path $candidate 'notes.json'
+[IO.File]::WriteAllText($candidateFile,(Format-NoteDocument $merged),[Text.UTF8Encoding]::new($false))
+$start=New-Object Diagnostics.ProcessStartInfo
+$start.FileName=Join-Path $root 'StickyNotes.exe'
+$start.Arguments='--validate-note'
+$start.WorkingDirectory=$candidate
+$start.UseShellExecute=$false
+$start.CreateNoWindow=$true
+$validator=[Diagnostics.Process]::Start($start)
+try{
+    if(!$validator.WaitForExit(60000)){$validator.Kill();throw 'Merged note validation timed out'}
+    if($validator.ExitCode -ne 0){throw 'Merged note failed application validation. Originals preserved.'}
+}finally{$validator.Dispose()}
+if((hashfile $candidateFile) -ne (hashfile 'notes.json')){
+    Copy-Item $candidateFile notes.json -Force
+    gitok add -- notes.json
+    gitok -c user.name=StickyNotes -c user.email=notes@localhost commit --quiet -m 'Merge note records'
+}
+$head=gitok rev-parse HEAD
+if(!($refs -match "^$head\s+HEAD$")){gitok push --quiet origin "HEAD:refs/heads/$branch"}
+# Do not replace the editor's file until the push has succeeded. A failed push
+# leaves local notes untouched, and the next attempt merges fresh remote records.
+if((hashfile $local) -ne (hashfile $candidateFile)){
+    Copy-Item $candidateFile "$local.incoming" -Force
+    [IO.File]::Replace("$local.incoming",$local,"$local.bak")
+    $downloaded=$true
 }
 Set-Content "$state.tmp" (hashfile $local)
 if(Test-Path $state){[IO.File]::Replace("$state.tmp",$state,"$state.bak")}
@@ -124,11 +144,3 @@ else{[IO.File]::Move("$state.tmp",$state)}
 if($downloaded){exit 10}
 exit 0 
 }catch{Add-Content "$root/sync.log" ("[{0:yyyy-MM-dd HH:mm:ss}] ERROR {1}" -f (Get-Date),$_.Exception.Message);exit 1}
-
-
-
-
-
-
-
-

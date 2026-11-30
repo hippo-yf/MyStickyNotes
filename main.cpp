@@ -138,8 +138,14 @@ string hexDecode(wstring_view hex){
     for(size_t i=0;i<hex.size();i+=2)bytes.push_back((char)((nibble(hex[i])<<4)|nibble(hex[i+1])));
     return bytes;
 }
+#include "note_records.h"
 bool save()try{
     if(!dirty)return true;
+    NoteSaveTransaction transaction;
+    if(migrateLegacy && fs::exists(file)){
+        auto backup=file;backup+=L".pre-notes-v7.bak";
+        if(!fs::exists(backup) && !CopyFile(file.c_str(),backup.c_str(),TRUE))return false;
+    }
     string r;EDITSTREAM stream{(DWORD_PTR)&r,0,streamOut};
     SendMessage(edit,EM_STREAMOUT,SF_RTF,(LPARAM)&stream);
     if(stream.dwError || r.empty())return false;
@@ -148,9 +154,9 @@ bool save()try{
     auto tmp=file;tmp+=L".tmp";ofstream out(tmp,ios::binary);
     out<<u8R"({
   "appVersion": ")" NOTE_VERSION R"(",
-  "cache-fmt-version": 4,
-  "saveDelaySeconds": )"<<saveDelaySeconds<<",\n  \"syncDelayMinutes\": "<<syncDelayMinutes<<",\n  \"richText\": "<<'"';
-    writeHex(out,r);out<<'"';
+  "cache-fmt-version": 7,
+  "saveDelaySeconds": )"<<saveDelaySeconds<<",\n  \"syncDelayMinutes\": "<<syncDelayMinutes<<",\n  \"notes\": "<<recordsJson(r);
+    out<<",\n  \"removedNotes\": "<<removedNotesJson();
     out<<",\n  \"sshKeyPath\": "<<jsonQuote(sshKeyPath)<<",\n  \"knownHostsPath\": "<<jsonQuote(knownHostsPath)<<",\n  \"giteeRepository\": "<<jsonQuote(giteeRepository);
     out<<",\n  \"chineseFont\": "<<jsonQuote(languageFaces[1])<<",\n  \"englishFont\": "<<jsonQuote(languageFaces[0]);
     out<<",\n  \"background\": \""<<colorText(background)<<"\",\n  \"barBrightness\": "<<barBrightness
@@ -166,8 +172,9 @@ bool save()try{
     "cache-fmt-version": "文件格式版本。",
     "appVersion": "写入此文件的应用版本。",
     "saveDelaySeconds": "最后一次修改到本地自动保存的秒数，正整数，默认 5 秒。",
-    "syncDelayMinutes": "最后一次修改到 Gitee 自动同步的分钟数，正整数，默认 10 分钟。",
-    "richText": "原始 RTF 字节的十六进制编码，用于还原字体、字号、行距、列表等排版。",
+    "syncDelayMinutes": "最后一次编辑到 Gitee 自动同步的分钟数，正整数，默认 10 分钟；每次编辑重新计时。",
+    "notes": "按稳定 ID 保存现有记录。普通段落和无序列表项各一条，完整有序列表一条。source 为原始来源，modifiedBy 为最后修改设备，modifiedAt 为 UTC 修改时间；旧数据时间未知时为空。删除后移除整条记录。",
+    "removedNotes": "仅保存已删除 ID 和同步版本，不含正文或历史内容，用于阻止离线设备恢复旧记录。",
     "chineseFont": "中文字体，应用于整张便笺的中文及后续输入；字号、颜色和样式按选区设置。空值沿用编辑器字体。",
     "englishFont": "英文字体，应用于整张便笺的英文及后续输入；字号、颜色和样式按选区设置。空值沿用编辑器字体。",
     "background": "便笺背景色，格式为 #RRGGBB。",
@@ -180,7 +187,7 @@ bool save()try{
 }
 )";out.close();
     if(!out||!MoveFileEx(tmp.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))return false;
-    dirty=false;migrateLegacy=false;return true;
+    transaction.committed=true;loadedView=r;dirty=false;migrateLegacy=false;return true;
 }catch(...){return false;}
 bool load()try{
     if(!fs::exists(file))return true;
@@ -188,11 +195,13 @@ bool load()try{
     if(x.rfind("\xef\xbb\xbf",0)==0)x.erase(0,3);
     auto json=JsonObject::Parse(winrt::to_hstring(x));
     auto version=json.GetNamedNumber(json.HasKey(L"cache-fmt-version")?L"cache-fmt-version":L"version");
-    if(version==2 || version==3 || version==4){
+    if(version==2 || version==3 || version==4 || version==5 || version==6 || version==7){
         winrt::hstring text;if(version<4)text=json.GetNamedString(L"text");
-        auto rich=json.GetNamedString(L"richText");
+        winrt::hstring rich;
+        if(version<5){noteRecords.clear();removedNotes.clear();visibleNotes.clear();rich=json.GetNamedString(L"richText");}
         Reader r;
-        if(version>=3){if(version==3)text=winrt::to_hstring(hexDecode(text));r.data=hexDecode(rich);}
+        if(version>=5)r.data="{\\rtf1}";
+        else if(version>=3){if(version==3)text=winrt::to_hstring(hexDecode(text));r.data=hexDecode(rich);}
         else for(auto c:rich){if(c>255)return false;r.data.push_back((char)c);}
         auto palette=json.GetNamedArray(L"palette");
         if(palette.Size()!=16 || r.data.rfind("{\\rtf",0)!=0)return false;
@@ -213,6 +222,7 @@ bool load()try{
         if(hasStyles){auto def=readStyle(json.GetNamedObject(L"defaultStyle"));SendMessage(edit,EM_SETCHARFORMAT,SCF_DEFAULT,(LPARAM)&def);}
         EDITSTREAM stream{(DWORD_PTR)&r,0,streamIn};SendMessage(edit,EM_STREAMIN,SF_RTF,(LPARAM)&stream);
         if(stream.dwError)return false;
+        if(version>=6)loadNotes(json);else if(version==5)migrateDeviceRecords(json);else loadedView.clear();
         if(version<4 && editorText()!=wstring_view(text))SetWindowText(edit,text.c_str());
         else if(hasStyles){
             auto styles=json.GetNamedArray(L"textStyles");
@@ -225,13 +235,14 @@ bool load()try{
             }
             SendMessage(edit,EM_SETSEL,0,0);
         }
+        if(version<5){importLegacy(edit,L"legacy-"+hashId(r.data),L"Legacy note",1);displayNotes();}
         languageFaces[0]=json.GetNamedString(L"englishFont",L"");
         languageFaces[1]=json.GetNamedString(L"chineseFont",L"");
         background=bg;trackColor=track;thumbColor=thumb;barBrightness=(int)brightness;
-        copy_n(swatches,16,colors);portableColors=true;saveDelaySeconds=(UINT)delay;syncDelayMinutes=(UINT)minutes;migrateLegacy=!json.HasKey(L"sshKeyPath") || !json.HasKey(L"knownHostsPath") || !json.HasKey(L"giteeRepository") || !json.HasKey(L"cache-fmt-version") || version<4 || !json.HasKey(L"saveDelaySeconds") || !json.HasKey(L"syncDelayMinutes");return true;
+        copy_n(swatches,16,colors);portableColors=true;saveDelaySeconds=(UINT)delay;syncDelayMinutes=(UINT)minutes;migrateLegacy=!json.HasKey(L"sshKeyPath") || !json.HasKey(L"knownHostsPath") || !json.HasKey(L"giteeRepository") || !json.HasKey(L"cache-fmt-version") || version<7 || !json.HasKey(L"saveDelaySeconds") || !json.HasKey(L"syncDelayMinutes");return true;
     }
     if(version!=1)return false;
-    migrateLegacy=true;auto a=x.find("\"rtfHex\":\"");if(a==x.npos)return false;a+=10;auto b=x.find('"',a);if(b==x.npos||(b-a)%2)return false;Reader r;string digits="0123456789abcdef";while(a<b){auto i=digits.find(x[a++]),j=digits.find(x[a++]);if(i>15||j>15)return false;r.data+=(char)(i*16+j);}if(r.data.rfind("{\\rtf",0)!=0)return false;dark=x.find("\"dark\":true")!=x.npos; background=dark?RGB(201,196,219):RGB(255,247,213); auto key=x.find("\"background\":"); if(key!=x.npos){char* end; auto value=strtoul(x.c_str()+key+13,&end,10); if(*end==',' && value<=0xffffff)background=value;} readColors(x); EDITSTREAM s{(DWORD_PTR)&r,0,streamIn};SendMessage(edit,EM_STREAMIN,SF_RTF,(LPARAM)&s);return !s.dwError;}catch(...){return false;}
+    migrateLegacy=true;auto a=x.find("\"rtfHex\":\"");if(a==x.npos)return false;a+=10;auto b=x.find('"',a);if(b==x.npos||(b-a)%2)return false;Reader r;string digits="0123456789abcdef";while(a<b){auto i=digits.find(x[a++]),j=digits.find(x[a++]);if(i>15||j>15)return false;r.data+=(char)(i*16+j);}if(r.data.rfind("{\\rtf",0)!=0)return false;dark=x.find("\"dark\":true")!=x.npos; background=dark?RGB(201,196,219):RGB(255,247,213); auto key=x.find("\"background\":"); if(key!=x.npos){char* end; auto value=strtoul(x.c_str()+key+13,&end,10); if(*end==',' && value<=0xffffff)background=value;} readColors(x); EDITSTREAM s{(DWORD_PTR)&r,0,streamIn};SendMessage(edit,EM_STREAMIN,SF_RTF,(LPARAM)&s);if(s.dwError)return false;noteRecords.clear();removedNotes.clear();visibleNotes.clear();importLegacy(edit,L"legacy-"+hashId(r.data),L"Legacy note",1);displayNotes();return true;}catch(...){return false;}
 
 std::unique_ptr<Gdiplus::Bitmap> syncFrame;
 ULONG_PTR iconGraphics=0;
@@ -828,13 +839,15 @@ case WM_TIMER:
     showSyncResult(w,rc==0);}return 0;
 case WM_CLOSE:if(syncJob)return 0;if(!save()){MessageBox(w,L"便笺尚未保存，请检查磁盘空间和目录权限。",L"保存失败",MB_ICONERROR);return 0;}if(pendingSync){ofstream marker(base/L".sync-pending");marker<<"1";}rememberWindow(w);break;
 case WM_DESTROY:DeleteObject(scriptFont);DeleteObject(ui);PostQuitMessage(0);return 0;}return DefWindowProc(w,m,k,l);}
-int WINAPI wWinMain(HINSTANCE h,HINSTANCE,PWSTR command,int show){winrt::init_apartment(winrt::apartment_type::single_threaded);INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_BAR_CLASSES};InitCommonControlsEx(&controls);SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);if(wcscmp(command,L"--validate-note")==0){
+int WINAPI wWinMain(HINSTANCE h,HINSTANCE,PWSTR command,int show){winrt::init_apartment(winrt::apartment_type::single_threaded);INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_BAR_CLASSES};InitCommonControlsEx(&controls);SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);if(wcscmp(command,L"--validate-note")==0 || wcscmp(command,L"--upgrade-note")==0){
         LoadLibrary(L"Msftedit.dll");
         edit=CreateWindow(MSFTEDIT_CLASS,L"",WS_POPUP|ES_MULTILINE,0,0,400,200,nullptr,nullptr,h,nullptr);
         file=fs::current_path()/L"notes.json";
-        return edit && fs::exists(file) && load()?0:1;
+        if(!edit || !fs::exists(file) || !load())return 1;
+        if(wcscmp(command,L"--upgrade-note")==0 && migrateLegacy){deviceId=L"migration";deviceName=L"Migration";dirty=true;return save()?0:1;}
+        return 0;
     }
-    HANDLE mutex=CreateMutex(nullptr,FALSE,L"Local\\MyStickyNotesDesktop");if(GetLastError()==ERROR_ALREADY_EXISTS)return 0;wchar_t path[32768];GetModuleFileName(nullptr,path,32768);base=fs::path(path).parent_path();file=base/L"notes.json";LoadLibrary(L"Msftedit.dll");WNDCLASS c{};c.hIcon=LoadIcon(h,MAKEINTRESOURCE(1));c.hInstance=h;c.lpfnWndProc=proc;c.lpszClassName=L"MyStickyNotes";c.hCursor=LoadCursor(nullptr,IDC_ARROW);c.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);RegisterClass(&c);auto w=CreateWindow(c.lpszClassName,L"Sticky Notes",WS_POPUP|WS_SYSMENU,80,80,MulDiv(530,GetDpiForSystem(),96),MulDiv(410,GetDpiForSystem(),96),0,0,h,0);if(!w)return 1;restoreWindow(w);if(fs::exists(base/L".sync-pending")){pendingSync=true;armAutoSync(w);}if(migrateLegacy){noteChanged(w);}ShowWindow(w,show);MSG msg;while(GetMessage(&msg,0,0,0)>0){TranslateMessage(&msg);DispatchMessage(&msg);}for(auto icon:themedIcons)if(icon)DestroyIcon(icon);if(iconGraphics)Gdiplus::GdiplusShutdown(iconGraphics);CloseHandle(mutex);return 0;}
+    HANDLE mutex=CreateMutex(nullptr,FALSE,L"Local\\MyStickyNotesDesktop");if(GetLastError()==ERROR_ALREADY_EXISTS)return 0;wchar_t path[32768];GetModuleFileName(nullptr,path,32768);base=fs::path(path).parent_path();file=base/L"notes.json";try{initializeDevice();}catch(...){MessageBox(nullptr,L"Unable to create or read device identity.",L"Sticky Notes",MB_ICONERROR);return 1;}LoadLibrary(L"Msftedit.dll");WNDCLASS c{};c.hIcon=LoadIcon(h,MAKEINTRESOURCE(1));c.hInstance=h;c.lpfnWndProc=proc;c.lpszClassName=L"MyStickyNotes";c.hCursor=LoadCursor(nullptr,IDC_ARROW);c.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);RegisterClass(&c);auto w=CreateWindow(c.lpszClassName,L"Sticky Notes",WS_POPUP|WS_SYSMENU,80,80,MulDiv(530,GetDpiForSystem(),96),MulDiv(410,GetDpiForSystem(),96),0,0,h,0);if(!w)return 1;restoreWindow(w);if(fs::exists(base/L".sync-pending")){pendingSync=true;armAutoSync(w);}if(migrateLegacy){noteChanged(w);}ShowWindow(w,show);MSG msg;while(GetMessage(&msg,0,0,0)>0){TranslateMessage(&msg);DispatchMessage(&msg);}for(auto icon:themedIcons)if(icon)DestroyIcon(icon);if(iconGraphics)Gdiplus::GdiplusShutdown(iconGraphics);CloseHandle(mutex);return 0;}
 
 
 
