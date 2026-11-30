@@ -42,8 +42,8 @@ ULONGLONG syncAnimationStart=0;
 DWORD CALLBACK streamOut(DWORD_PTR c,LPBYTE p,LONG n,LONG* done){((string*)c)->append((char*)p,n);*done=n;return 0;}
 struct Reader{string data;size_t pos=0;};
 DWORD CALLBACK streamIn(DWORD_PTR c,LPBYTE p,LONG n,LONG* done){auto&r=*(Reader*)c;*done=(LONG)min<size_t>(n,r.data.size()-r.pos);memcpy(p,r.data.data()+r.pos,*done);r.pos+=*done;return 0;}
-COLORREF colors[16]{};
-int barBrightness=86;
+COLORREF colors[16]{14413536};
+int barBrightness=72;
 COLORREF barColor(){
     return RGB(GetRValue(background)*barBrightness/100,
                GetGValue(background)*barBrightness/100,
@@ -319,16 +319,17 @@ void rememberWindow(HWND w){
 void restoreWindow(HWND w){
     ifstream in(base/L"window.settings");
     RECT r;int pinned;
-    if(!(in>>r.left>>r.top>>r.right>>r.bottom>>pinned))return;
+    bool saved=bool(in>>r.left>>r.top>>r.right>>r.bottom>>pinned) && r.right>r.left && r.bottom>r.top;
+    if(!saved){r={2098,0,2564,385};pinned=0;}
     long long width=(long long)r.right-r.left,height=(long long)r.bottom-r.top;
     if(width<=0||height<=0)return;
     MONITORINFO monitor{sizeof(monitor)};
-    if(!GetMonitorInfo(MonitorFromRect(&r,MONITOR_DEFAULTTONEAREST),&monitor))return;
+    if(!GetMonitorInfo(saved?MonitorFromRect(&r,MONITOR_DEFAULTTONEAREST):MonitorFromPoint(POINT{0,0},MONITOR_DEFAULTTOPRIMARY),&monitor))return;
     auto area=monitor.rcWork;
     LONG cx=(LONG)min<long long>(width,area.right-area.left);
     LONG cy=(LONG)min<long long>(height,area.bottom-area.top);
-    LONG x=max<LONG>(area.left,min<LONG>(r.left,area.right-cx));
-    LONG y=max<LONG>(area.top,min<LONG>(r.top,area.bottom-cy));
+    LONG x=saved?max<LONG>(area.left,min<LONG>(r.left,area.right-cx)):area.right-cx;
+    LONG y=saved?max<LONG>(area.top,min<LONG>(r.top,area.bottom-cy)):area.top;
     for(auto& color:colors){COLORREF value;if(!(in>>value))break;if(!portableColors)color=value&0xffffff;}
     int brightness;
     if(in>>brightness && !portableColors && brightness>=50 && brightness<=98)barBrightness=brightness;
