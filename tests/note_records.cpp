@@ -62,12 +62,39 @@ int wmain(int argc,wchar_t** argv)try{
     restart.dwMask=PFM_NUMBERINGSTYLE|PFM_NUMBERINGSTART;restart.wNumberingStyle=PFNS_PAREN|PFNS_NEWNUMBER;restart.wNumberingStart=1;SendMessage(edit,EM_SETPARAFORMAT,0,(LPARAM)&restart);
     require(splitNotes(edit).size()==2,"restarted ordered lists are separate records");updateNoteRecords();before=controlText(edit);displayNotes();require(visibleNotes.size()==2 && controlText(edit)==before,"adjacent complete ordered lists round trip");
     auto timerWindow=CreateWindow(L"STATIC",L"",WS_POPUP,0,0,100,100,nullptr,nullptr,GetModuleHandle(nullptr),nullptr);
-    saveDelaySeconds=1;syncDelayMinutes=3;auto now=GetTickCount64();noteChanged(timerWindow);
-    require(syncDeadline>=now+180000 && syncDeadline<=GetTickCount64()+180000,"auto sync uses configured minutes");
+    require(defaultSyncDelayMinutes==5 && defaultSyncIntervalMinutes==60,"default edit and periodic sync delays");
+    auto oldStyle=GetWindowLongPtr(edit,GWL_STYLE);SetWindowLongPtr(edit,GWL_STYLE,(oldStyle&~WS_POPUP)|WS_CHILD);
+    auto oldParent=SetParent(edit,timerWindow);saveDelaySeconds=1;syncDelayMinutes=3;syncIntervalMinutes=60;
+    pendingSync=false;dirty=false;auto now=GetTickCount64();armPeriodicSync(timerWindow);
+    require(periodicSyncDeadline>=now+3600000 && periodicSyncDeadline<=GetTickCount64()+3600000,"periodic sync scheduled without edits");
+    require(!periodicSyncDue(periodicSyncDeadline-1) && periodicSyncDue(periodicSyncDeadline),"unchanged device syncs at interval");
+    now=GetTickCount64();noteChanged(timerWindow);
+    require(syncDeadline==0 && !editedSyncDue(now+180000),"editing cancels prior countdown until save succeeds");
     require(saveDeadline>=now+1000 && saveDeadline<=GetTickCount64()+1000,"local save retains independent delay");
-    syncDeadline=0;now=GetTickCount64();noteChanged(timerWindow);
-    require(pendingSync && syncDeadline>=now+180000,"every edit restarts sync countdown");
-    KillTimer(timerWindow,1);KillTimer(timerWindow,autoSyncTimer);DestroyWindow(timerWindow);
+    require(!periodicSyncDue(periodicSyncDeadline),"periodic sync does not bypass pending edits");
+    now=GetTickCount64();require(save(),"save edited notes before scheduling sync");
+    require(syncDeadline>=now+180000 && syncDeadline<=GetTickCount64()+180000,"countdown starts after save");
+    require(!editedSyncDue(syncDeadline-1) && editedSyncDue(syncDeadline),"saved edit sync deadline");
+    noteChanged(timerWindow);require(syncDeadline==0,"another edit resets countdown");
+    now=GetTickCount64();require(save() && pendingSync && syncDeadline>=now+180000,"resave restarts complete delay");
+    legacyComposition=true;require(!editedSyncDue(syncDeadline),"composition postpones sync");legacyComposition=false;
+    syncJob=(HANDLE)1;require(!editedSyncDue(syncDeadline),"sync jobs do not overlap");syncJob=nullptr;
+    now=GetTickCount64();rescheduleSync(timerWindow);require(syncDeadline>=now+180000,"failed edit sync gets retry countdown");
+    pendingSync=false;now=GetTickCount64();rescheduleSync(timerWindow);
+    require(periodicSyncDeadline>=now+3600000 && periodicSyncDue(periodicSyncDeadline),"periodic sync repeats after completion");
+    syncIntervalMinutes=15;now=GetTickCount64();armPeriodicSync(timerWindow);
+    require(periodicSyncDeadline>=now+900000 && periodicSyncDeadline<=GetTickCount64()+900000,"configurable periodic interval");
+    dirty=true;require(save(),"save periodic interval");syncIntervalMinutes=999;
+    require(load() && syncIntervalMinutes==15 && syncDelayMinutes==3,"timer settings survive JSON round trip");
+    ifstream settingsInput(file);bytes.assign(istreambuf_iterator<char>(settingsInput),{});settingsInput.close();
+    auto oldSettings=JsonObject::Parse(winrt::to_hstring(bytes));oldSettings.Remove(L"syncIntervalMinutes");oldSettings.Remove(L"syncDelayMinutes");
+    {ofstream output(file);output<<winrt::to_string(oldSettings.Stringify());}
+    require(load() && syncIntervalMinutes==60 && syncDelayMinutes==5,"missing timer settings use new defaults");
+    oldSettings.SetNamedValue(L"syncIntervalMinutes",JsonValue::CreateNumberValue(0));oldSettings.SetNamedValue(L"syncDelayMinutes",JsonValue::CreateNumberValue(-1));
+    {ofstream output(file);output<<winrt::to_string(oldSettings.Stringify());}
+    require(load() && syncIntervalMinutes==60 && syncDelayMinutes==5,"invalid timer values use defaults");
+    dirty=true;require(save(),"save validated defaults");
+    SetParent(edit,oldParent);SetWindowLongPtr(edit,GWL_STYLE,oldStyle);KillTimer(timerWindow,1);KillTimer(timerWindow,autoSyncTimer);KillTimer(timerWindow,periodicSyncTimer);DestroyWindow(timerWindow);
     std::cout<<"PASS: paragraph/list grouping, stable IDs, cross-device edit provenance, timestamps, unaffected records, insertion, deletion, formatting, round trip\n";
     DestroyWindow(edit);return 0;
 }catch(const exception& e){std::cerr<<e.what()<<"\n";for(auto& b:splitNotes(edit))std::cerr<<winrt::to_string(b.kind)<<":"<<winrt::to_string(b.text)<<"\n";return 1;}

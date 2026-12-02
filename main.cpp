@@ -79,8 +79,11 @@ using namespace winrt::Windows::Data::Json;
 wstring languageFaces[2];
 constexpr UINT defaultSaveDelaySeconds=5;
 UINT saveDelaySeconds=defaultSaveDelaySeconds;
-constexpr UINT defaultSyncDelayMinutes=10;
+constexpr UINT defaultSyncDelayMinutes=5;
 UINT syncDelayMinutes=defaultSyncDelayMinutes;
+constexpr UINT defaultSyncIntervalMinutes=60;
+UINT syncIntervalMinutes=defaultSyncIntervalMinutes;
+void scheduleSavedChanges(HWND window);
 wstring sshKeyPath=L"ssh/id_ed25519",knownHostsPath=L"ssh/gitee_known_hosts",giteeRepository=L"hippo-yf/my-sticky-notes-cache";
 bool migrateLegacy=false;
 bool versionNeedsSave=false;
@@ -142,6 +145,7 @@ string hexDecode(wstring_view hex){
 #include "note_records.h"
 bool save()try{
     if(!dirty && !versionNeedsSave)return true;
+    bool savedChanges=dirty;
     NoteSaveTransaction transaction;
     if(migrateLegacy && fs::exists(file)){
         auto backup=file;backup+=L".pre-notes-v7.bak";
@@ -156,7 +160,7 @@ bool save()try{
     out<<u8R"({
   "appVersion": ")" NOTE_VERSION R"(",
   "cache-fmt-version": 7,
-  "saveDelaySeconds": )"<<saveDelaySeconds<<",\n  \"syncDelayMinutes\": "<<syncDelayMinutes<<",\n  \"notes\": "<<recordsJson(r);
+  "saveDelaySeconds": )"<<saveDelaySeconds<<",\n  \"syncDelayMinutes\": "<<syncDelayMinutes<<",\n  \"syncIntervalMinutes\": "<<syncIntervalMinutes<<",\n  \"notes\": "<<recordsJson(r);
     out<<",\n  \"removedNotes\": "<<removedNotesJson();
     out<<",\n  \"sshKeyPath\": "<<jsonQuote(sshKeyPath)<<",\n  \"knownHostsPath\": "<<jsonQuote(knownHostsPath)<<",\n  \"giteeRepository\": "<<jsonQuote(giteeRepository);
     out<<",\n  \"chineseFont\": "<<jsonQuote(languageFaces[1])<<",\n  \"englishFont\": "<<jsonQuote(languageFaces[0]);
@@ -173,7 +177,8 @@ bool save()try{
     "cache-fmt-version": "文件格式版本。",
     "appVersion": "写入此文件的应用版本。",
     "saveDelaySeconds": "最后一次修改到本地自动保存的秒数，正整数，默认 5 秒。",
-    "syncDelayMinutes": "最后一次编辑到 Gitee 自动同步的分钟数，正整数，默认 10 分钟；每次编辑重新计时。",
+    "syncDelayMinutes": "修改保存成功后到 Gitee 自动同步的分钟数，正整数，默认 5 分钟；再次编辑会取消旧倒计时，重新保存后计时。",
+    "syncIntervalMinutes": "无本地待同步修改时的定期 Gitee 同步间隔，正整数，默认 60 分钟；从启动或上次同步结束开始计时。",
     "notes": "按稳定 ID 保存现有记录。普通段落和无序列表项各一条，完整有序列表一条。source 为原始来源，modifiedBy 为最后修改设备，modifiedAt 为 UTC 修改时间；旧数据时间未知时为空。删除后移除整条记录。",
     "removedNotes": "仅保存已删除 ID 和同步版本，不含正文或历史内容，用于阻止离线设备恢复旧记录。",
     "chineseFont": "中文字体，应用于整张便笺的中文及后续输入；字号、颜色和样式按选区设置。空值沿用编辑器字体。",
@@ -188,7 +193,7 @@ bool save()try{
 }
 )";out.close();
     if(!out||!MoveFileEx(tmp.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))return false;
-    transaction.committed=true;loadedView=r;dirty=false;migrateLegacy=false;versionNeedsSave=false;return true;
+    transaction.committed=true;loadedView=r;dirty=false;migrateLegacy=false;versionNeedsSave=false;if(savedChanges)scheduleSavedChanges(GetParent(edit));return true;
 }catch(...){return false;}
 bool load()try{
     if(!fs::exists(file))return true;
@@ -212,6 +217,8 @@ bool load()try{
         auto thumb=parseColor(json.GetNamedString(L"scrollThumb"));
         double minutes=json.GetNamedNumber(L"syncDelayMinutes",(double)defaultSyncDelayMinutes);
         if(!std::isfinite(minutes) || minutes<1 || minutes>USER_TIMER_MAXIMUM/60000 || minutes!=std::floor(minutes))minutes=defaultSyncDelayMinutes;
+        double interval=json.GetNamedNumber(L"syncIntervalMinutes",(double)defaultSyncIntervalMinutes);
+        if(!std::isfinite(interval) || interval<1 || interval>USER_TIMER_MAXIMUM/60000 || interval!=std::floor(interval))interval=defaultSyncIntervalMinutes;
         double delay=json.GetNamedNumber(L"saveDelaySeconds",(double)defaultSaveDelaySeconds);
         if(!std::isfinite(delay) || delay<1 || delay>USER_TIMER_MAXIMUM/1000 || delay!=std::floor(delay))delay=defaultSaveDelaySeconds;
         sshKeyPath=json.GetNamedString(L"sshKeyPath",L"ssh/id_ed25519");
@@ -240,8 +247,8 @@ bool load()try{
         languageFaces[0]=json.GetNamedString(L"englishFont",L"");
         languageFaces[1]=json.GetNamedString(L"chineseFont",L"");
         background=bg;trackColor=track;thumbColor=thumb;barBrightness=(int)brightness;
-        versionNeedsSave=json.GetNamedString(L"appVersion",L"")!=winrt::to_hstring(NOTE_VERSION);
-        copy_n(swatches,16,colors);portableColors=true;saveDelaySeconds=(UINT)delay;syncDelayMinutes=(UINT)minutes;migrateLegacy=!json.HasKey(L"sshKeyPath") || !json.HasKey(L"knownHostsPath") || !json.HasKey(L"giteeRepository") || !json.HasKey(L"cache-fmt-version") || version<7 || !json.HasKey(L"saveDelaySeconds") || !json.HasKey(L"syncDelayMinutes");return true;
+        versionNeedsSave=json.GetNamedString(L"appVersion",L"")!=winrt::to_hstring(NOTE_VERSION) || !json.HasKey(L"syncIntervalMinutes");
+        copy_n(swatches,16,colors);portableColors=true;saveDelaySeconds=(UINT)delay;syncDelayMinutes=(UINT)minutes;syncIntervalMinutes=(UINT)interval;migrateLegacy=!json.HasKey(L"sshKeyPath") || !json.HasKey(L"knownHostsPath") || !json.HasKey(L"giteeRepository") || !json.HasKey(L"cache-fmt-version") || version<7 || !json.HasKey(L"saveDelaySeconds") || !json.HasKey(L"syncDelayMinutes");return true;
     }
     if(version!=1)return false;
     migrateLegacy=true;auto a=x.find("\"rtfHex\":\"");if(a==x.npos)return false;a+=10;auto b=x.find('"',a);if(b==x.npos||(b-a)%2)return false;Reader r;string digits="0123456789abcdef";while(a<b){auto i=digits.find(x[a++]),j=digits.find(x[a++]);if(i>15||j>15)return false;r.data+=(char)(i*16+j);}if(r.data.rfind("{\\rtf",0)!=0)return false;dark=x.find("\"dark\":true")!=x.npos; background=dark?RGB(201,196,219):RGB(255,247,213); auto key=x.find("\"background\":"); if(key!=x.npos){char* end; auto value=strtoul(x.c_str()+key+13,&end,10); if(*end==',' && value<=0xffffff)background=value;} readColors(x); EDITSTREAM s{(DWORD_PTR)&r,0,streamIn};SendMessage(edit,EM_STREAMIN,SF_RTF,(LPARAM)&s);if(s.dwError)return false;noteRecords.clear();removedNotes.clear();visibleNotes.clear();importLegacy(edit,L"legacy-"+hashId(r.data),L"Legacy note",1);displayNotes();return true;}catch(...){return false;}
@@ -500,20 +507,39 @@ LONG compositionStart=0;
 constexpr UINT finishInput=WM_APP+12;
 bool composing(){return legacyComposition || richComposition;}
 
-ULONGLONG saveDeadline=0,syncDeadline=0;
+ULONGLONG saveDeadline=0,syncDeadline=0,periodicSyncDeadline=0;
 
 constexpr UINT_PTR autoSyncTimer=4;
+constexpr UINT_PTR periodicSyncTimer=5;
 bool pendingSync=false;
 void armAutoSync(HWND window){
     UINT syncDelayMs=syncDelayMinutes*60000;
     syncDeadline=GetTickCount64()+syncDelayMs;
     SetTimer(window,autoSyncTimer,syncDelayMs,nullptr);
 }
+void armPeriodicSync(HWND window){
+    UINT interval=syncIntervalMinutes*60000;
+    periodicSyncDeadline=GetTickCount64()+interval;
+    SetTimer(window,periodicSyncTimer,interval,nullptr);
+}
+void scheduleSavedChanges(HWND window){
+    if(window && pendingSync && !composing() && !syncJob)armAutoSync(window);
+}
+bool editedSyncDue(ULONGLONG now){
+    return pendingSync && !dirty && !composing() && !syncJob && syncDeadline && now>=syncDeadline;
+}
+bool periodicSyncDue(ULONGLONG now){
+    return !pendingSync && !dirty && !composing() && !syncJob && periodicSyncDeadline && now>=periodicSyncDeadline;
+}
+void rescheduleSync(HWND window){
+    armPeriodicSync(window);
+    if(pendingSync && !dirty)armAutoSync(window);
+}
 void noteChanged(HWND window){
     dirty=true;
     pendingSync=true;
+    KillTimer(window,autoSyncTimer);syncDeadline=0;
     if(composing())return;
-    armAutoSync(window);
     UINT saveDelayMs=saveDelaySeconds*1000;
     saveDeadline=GetTickCount64()+saveDelayMs;
     SetTimer(window,1,saveDelayMs,nullptr);
@@ -830,16 +856,25 @@ if(id==104){
         }else{background=picker.rgbResult;deriveScrollColors();theme();}
     }
     rememberWindow(w);noteChanged(w);SetFocus(edit);return 0;
-}if(id==106){KillTimer(w,autoSyncTimer);if(!save()){showSyncResult(w,false);return 0;}ShowWindow(syncNotice,SW_HIDE);wstring cmd=L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \""+(base/L"sync.ps1").wstring()+L"\"";STARTUPINFO si{sizeof(si)};PROCESS_INFORMATION pi{};if(CreateProcess(nullptr,cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,base.c_str(),&si,&pi)){CloseHandle(pi.hThread);syncAnimationStart=GetTickCount64();syncJob=pi.hProcess;SendMessage(edit,EM_SETREADONLY,TRUE,0);SetWindowText(w,L"正在同步…");SetTimer(w,2,25,0);}else showSyncResult(w,false);return 0;}noteChanged(w);SetFocus(edit);return 0;}
+}if(id==106){if(!save()){rescheduleSync(w);showSyncResult(w,false);return 0;}KillTimer(w,autoSyncTimer);KillTimer(w,periodicSyncTimer);syncDeadline=0;ShowWindow(syncNotice,SW_HIDE);wstring cmd=L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \""+(base/L"sync.ps1").wstring()+L"\"";STARTUPINFO si{sizeof(si)};PROCESS_INFORMATION pi{};if(CreateProcess(nullptr,cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,base.c_str(),&si,&pi)){CloseHandle(pi.hThread);syncAnimationStart=GetTickCount64();syncJob=pi.hProcess;SendMessage(edit,EM_SETREADONLY,TRUE,0);SetWindowText(w,L"正在同步…");SetTimer(w,2,25,0);}else{rescheduleSync(w);showSyncResult(w,false);}return 0;}noteChanged(w);SetFocus(edit);return 0;}
 case WM_TIMER:
     if(k==autoSyncTimer){
-        if(!pendingSync || composing() || syncJob || GetTickCount64()<syncDeadline)return 0;
+        if(!editedSyncDue(GetTickCount64()))return 0;
         KillTimer(w,autoSyncTimer);
         SendMessage(w,WM_COMMAND,106,0);
         return 0;
     }
+    if(k==periodicSyncTimer){
+        if(GetTickCount64()<periodicSyncDeadline)return 0;
+        if(!periodicSyncDue(GetTickCount64())){
+            // Retry eligibility soon after input/composition, without uploading
+            // an edit before its own save-and-delay countdown has elapsed.
+            SetTimer(w,periodicSyncTimer,1000,nullptr);return 0;
+        }
+        SendMessage(w,WM_COMMAND,106,0);return 0;
+    }
     if(k==3){KillTimer(w,3);ShowWindow(syncNotice,SW_HIDE);return 0;}if(k==2)InvalidateRect(GetDlgItem(w,106),nullptr,FALSE);if(k==1){if(composing() || GetTickCount64()<saveDeadline)return 0;KillTimer(w,1);if(!save())MessageBox(w,L"无法保存便笺，请检查磁盘空间和目录权限。",L"保存失败",MB_ICONERROR);}else if(syncJob&&WaitForSingleObject(syncJob,0)==0){DWORD rc;GetExitCodeProcess(syncJob,&rc);CloseHandle(syncJob);syncJob=nullptr;syncFrame.reset();KillTimer(w,2);loading=true;if(rc==10){rc=load()?0:1;}loading=false;theme();SendMessage(edit,EM_SETREADONLY,FALSE,0);SetWindowText(w,L"Sticky Notes");if(rc==0){pendingSync=false;std::error_code ec;fs::remove(base/L".sync-pending",ec);}
-    showSyncResult(w,rc==0);}return 0;
+    rescheduleSync(w);showSyncResult(w,rc==0);}return 0;
 case WM_CLOSE:if(syncJob)return 0;if(!save()){MessageBox(w,L"便笺尚未保存，请检查磁盘空间和目录权限。",L"保存失败",MB_ICONERROR);return 0;}if(pendingSync){ofstream marker(base/L".sync-pending");marker<<"1";}rememberWindow(w);break;
 case WM_DESTROY:DeleteObject(scriptFont);DeleteObject(ui);PostQuitMessage(0);return 0;}return DefWindowProc(w,m,k,l);}
 int WINAPI wWinMain(HINSTANCE h,HINSTANCE,PWSTR command,int show){winrt::init_apartment(winrt::apartment_type::single_threaded);INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_BAR_CLASSES};InitCommonControlsEx(&controls);SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);if(wcscmp(command,L"--validate-note")==0 || wcscmp(command,L"--upgrade-note")==0){
@@ -855,6 +890,7 @@ int WINAPI wWinMain(HINSTANCE h,HINSTANCE,PWSTR command,int show){winrt::init_ap
         dirty=true;
         if(!save()){MessageBox(w,L"无法创建 notes.json，请检查程序目录的写入权限。",L"初始化失败",MB_ICONERROR);DestroyWindow(w);return 1;}
     }
+    armPeriodicSync(w);
     if(fs::exists(base/L".sync-pending")){pendingSync=true;armAutoSync(w);}if(migrateLegacy){noteChanged(w);}ShowWindow(w,show);MSG msg;while(GetMessage(&msg,0,0,0)>0){TranslateMessage(&msg);DispatchMessage(&msg);}for(auto icon:themedIcons)if(icon)DestroyIcon(icon);if(iconGraphics)Gdiplus::GdiplusShutdown(iconGraphics);CloseHandle(mutex);return 0;}
 
 
