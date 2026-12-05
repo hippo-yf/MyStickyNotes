@@ -644,7 +644,33 @@ int hitArea(HWND w,POINT p){
     if(ChildWindowFromPoint(w,p)!=w)return HTCLIENT;return HTCAPTION;
 }
 RECT resizeStart{}; POINT dragPoint{}; int resizeEdge=0;
+constexpr UINT_PTR efficiencyTimer=9;
+constexpr UINT idleInterval=5*60*1000;
+ULONGLONG lastInteraction=0;
+bool ecoEnabled=false;
+DWORD normalPriority=NORMAL_PRIORITY_CLASS;
+void setEfficiency(bool enable){
+    auto process=GetCurrentProcess();
+    if(enable)normalPriority=GetPriorityClass(process);
+    PROCESS_POWER_THROTTLING_STATE power{};
+    power.Version=PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    if(enable){
+        power.ControlMask=PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+        power.StateMask=PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    }
+    SetProcessInformation(process,ProcessPowerThrottling,&power,sizeof(power));
+    SetPriorityClass(process,enable?IDLE_PRIORITY_CLASS:normalPriority);
+    ecoEnabled=enable;
+}
+void windowInteraction(HWND w){
+    if(!lastInteraction||ecoEnabled){
+        if(ecoEnabled)setEfficiency(false);
+        SetTimer(w,efficiencyTimer,idleInterval,nullptr);
+    }
+    lastInteraction=GetTickCount64();
+}
 LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){switch(m){
+case WM_ACTIVATE:if(LOWORD(k)!=WA_INACTIVE)windowInteraction(w);break;
 case WM_CREATE:{const wchar_t* names[]={L"字体 / 字号",L"粗体",L"斜体",L"选区字号",L"列表样式",L"配色",L"同步",L"窗口置顶",L"删除线"};int x=8;for(int i=0;i<9;i++){int width=i==0?100:48;auto h=CreateWindow(L"BUTTON",names[i],WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,x,8,width,32,w,(HMENU)(INT_PTR)(100+i),0,0);SendMessage(h,WM_SETFONT,(WPARAM)ui,1);x+=width+4;}syncNotice=CreateWindow(L"STATIC",L"",WS_CHILD|SS_OWNERDRAW,0,0,0,0,w,(HMENU)210,nullptr,nullptr);updateFont(w);edit=CreateWindowEx(0,MSFTEDIT_CLASS,L"",WS_CHILD|WS_VISIBLE|ES_NOHIDESEL|ES_MULTILINE|WS_CLIPSIBLINGS|WS_VSCROLL|ES_AUTOVSCROLL|ES_WANTRETURN,0,0,0,0,w,(HMENU)1,0,0);CHARFORMAT2 initial{sizeof(initial)};initial.dwMask=CFM_SIZE;initial.yHeight=240;SendMessage(edit,EM_SETCHARFORMAT,SCF_DEFAULT,(LPARAM)&initial);deriveScrollColors();if(!edit||!load()){MessageBox(w,L"无法读取便笺，已保留原文件。",L"Sticky Notes",MB_OK);return -1;}WNDCLASS sc{};sc.lpfnWndProc=scrollProc;sc.hInstance=GetModuleHandle(nullptr);sc.hCursor=LoadCursor(nullptr,IDC_ARROW);sc.lpszClassName=L"NoteScrollStrip";RegisterClass(&sc);bar=CreateWindow(sc.lpszClassName,L"",WS_CHILD|WS_VISIBLE,0,0,0,0,w,nullptr,sc.hInstance,nullptr);SetWindowSubclass(edit,editProc,1,0);theme();SendMessage(edit,EM_SETEVENTMASK,0,ENM_CHANGE|ENM_STARTCOMPOSITION|ENM_ENDCOMPOSITION);loading=false;SetFocus(edit);return 0;}
 case WM_ERASEBKGND:{
     RECT r;GetClientRect(w,&r);
@@ -858,6 +884,12 @@ if(id==104){
     rememberWindow(w);noteChanged(w);SetFocus(edit);return 0;
 }if(id==106){if(!save()){rescheduleSync(w);showSyncResult(w,false);return 0;}KillTimer(w,autoSyncTimer);KillTimer(w,periodicSyncTimer);syncDeadline=0;ShowWindow(syncNotice,SW_HIDE);wstring cmd=L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \""+(base/L"sync.ps1").wstring()+L"\"";STARTUPINFO si{sizeof(si)};PROCESS_INFORMATION pi{};if(CreateProcess(nullptr,cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,base.c_str(),&si,&pi)){CloseHandle(pi.hThread);syncAnimationStart=GetTickCount64();syncJob=pi.hProcess;SendMessage(edit,EM_SETREADONLY,TRUE,0);SetWindowText(w,L"正在同步…");SetTimer(w,2,25,0);}else{rescheduleSync(w);showSyncResult(w,false);}return 0;}noteChanged(w);SetFocus(edit);return 0;}
 case WM_TIMER:
+    if(k==efficiencyTimer){
+        auto elapsed=GetTickCount64()-lastInteraction;
+        if(elapsed<idleInterval)SetTimer(w,efficiencyTimer,(UINT)(idleInterval-elapsed),nullptr);
+        else{KillTimer(w,efficiencyTimer);setEfficiency(true);}
+        return 0;
+    }
     if(k==autoSyncTimer){
         if(!editedSyncDue(GetTickCount64()))return 0;
         KillTimer(w,autoSyncTimer);
@@ -891,7 +923,13 @@ int WINAPI wWinMain(HINSTANCE h,HINSTANCE,PWSTR command,int show){winrt::init_ap
         if(!save()){MessageBox(w,L"无法创建 notes.json，请检查程序目录的写入权限。",L"初始化失败",MB_ICONERROR);DestroyWindow(w);return 1;}
     }
     armPeriodicSync(w);
-    if(fs::exists(base/L".sync-pending")){pendingSync=true;armAutoSync(w);}if(migrateLegacy){noteChanged(w);}ShowWindow(w,show);MSG msg;while(GetMessage(&msg,0,0,0)>0){TranslateMessage(&msg);DispatchMessage(&msg);}for(auto icon:themedIcons)if(icon)DestroyIcon(icon);if(iconGraphics)Gdiplus::GdiplusShutdown(iconGraphics);CloseHandle(mutex);return 0;}
+    if(fs::exists(base/L".sync-pending")){pendingSync=true;armAutoSync(w);}if(migrateLegacy){noteChanged(w);}windowInteraction(w);ShowWindow(w,show);MSG msg;while(GetMessage(&msg,0,0,0)>0){if((msg.hwnd==w||IsChild(w,msg.hwnd)) &&
+        ((msg.message>=WM_KEYFIRST && msg.message<=WM_KEYLAST) ||
+         (msg.message>=WM_MOUSEFIRST && msg.message<=WM_MOUSELAST) ||
+         (msg.message>=WM_NCMOUSEMOVE && msg.message<=WM_NCMBUTTONDBLCLK) ||
+         msg.message==WM_IME_COMPOSITION || msg.message==WM_POINTERDOWN))
+        windowInteraction(w);
+    TranslateMessage(&msg);DispatchMessage(&msg);}for(auto icon:themedIcons)if(icon)DestroyIcon(icon);if(iconGraphics)Gdiplus::GdiplusShutdown(iconGraphics);CloseHandle(mutex);return 0;}
 
 
 
